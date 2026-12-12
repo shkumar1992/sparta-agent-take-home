@@ -8,7 +8,7 @@ from src import cli
 from src.agent import Agent
 
 
-def price_call(**arguments):
+def tool_call(name="get_price", **arguments):
     """A recorded-style SDK response. Market data still comes from the real tool."""
     return ChatCompletion(
         id="offline-test", created=0, model="test", object="chat.completion",
@@ -19,7 +19,7 @@ def price_call(**arguments):
                 "role": "assistant",
                 "tool_calls": [{
                     "id": "call-1", "type": "function",
-                    "function": {"name": "get_price", "arguments": json.dumps(arguments)},
+                    "function": {"name": name, "arguments": json.dumps(arguments)},
                 }],
             },
         }],
@@ -30,7 +30,7 @@ def price_call(**arguments):
 def test_price_and_follow_up_through_cli(monkeypatch, capsys):
     client = Mock()
     create = client.chat.completions.create
-    create.side_effect = [price_call(product_code="BRENT_FM"), price_call(days_ago=7)]
+    create.side_effect = [tool_call(product_code="BRENT_FM"), tool_call(days_ago=7)]
     agent = Agent(client)
     monkeypatch.setattr(cli, "Agent", lambda **kwargs: agent)
     turns = iter(["where's brent?", "and a week ago?", "/quit"])
@@ -52,9 +52,9 @@ def test_price_and_follow_up_through_cli(monkeypatch, capsys):
 def test_failed_lookup_preserves_last_resolved_settlement():
     client = Mock()
     client.chat.completions.create.side_effect = [
-        price_call(product_code="EBOB_BARGES", on_date="2026-10-17"),
-        price_call(product_code="WTI_FM", on_date="2026-12-01"),
-        price_call(days_ago=7),
+        tool_call(product_code="EBOB_BARGES", on_date="2026-10-17"),
+        tool_call(product_code="WTI_FM", on_date="2026-12-01"),
+        tool_call(days_ago=7),
     ]
     agent = Agent(client)
 
@@ -68,7 +68,7 @@ def test_failed_lookup_preserves_last_resolved_settlement():
 
 def test_follow_up_without_a_previous_product_asks_for_one():
     client = Mock()
-    client.chat.completions.create.return_value = price_call(days_ago=7)
+    client.chat.completions.create.return_value = tool_call(days_ago=7)
     assert "Which product" in Agent(client).handle("and a week ago?")
 
 
@@ -77,12 +77,14 @@ def test_offline_cli_never_constructs_an_api_client(monkeypatch, capsys):
         raise AssertionError("Offline mode tried to create an API client")
 
     monkeypatch.setattr("src.agent.OpenAI", forbid_client)
-    turns = iter(["Where’s Brent?", "and a week ago?", "compare Brent and WTI", "/quit"])
+    turns = iter(["Where’s Brent?", "and a week ago?", "compare Brent and WTI", "and a week ago?", "/quit"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(turns))
     cli.main(["--offline"])
     transcript = capsys.readouterr().out
     assert "79.96 USD/bbl on 2026-10-30" in transcript
     assert "78.81 USD/bbl on 2026-10-23" in transcript
+    assert "8.24 USD/bbl below WTI Front Month on 2026-10-30" in transcript
+    assert "11.29 USD/bbl below WTI Front Month on 2026-10-23" in transcript
 
 
 def test_groq_cli_selects_its_own_credentials_endpoint_and_model(monkeypatch, tmp_path, capsys):
@@ -98,7 +100,7 @@ def test_groq_cli_selects_its_own_credentials_endpoint_and_model(monkeypatch, tm
     factory = Mock(return_value=client)
     monkeypatch.setattr(cli, "OpenAI", factory)
     create = client.chat.completions.create
-    create.return_value = price_call(product_code="BRENT_FM")
+    create.return_value = tool_call(product_code="BRENT_FM")
     for source, key in [("env", "env-test-key"), ("file", "file-test-key")]:
         if source == "env":
             monkeypatch.setenv("GROQ_API_KEY", key)
@@ -121,3 +123,56 @@ def test_groq_without_groq_key_does_not_use_openai_key(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENAI_API_KEY", "unused-openai-test-key")
     with pytest.raises(SystemExit, match="Set GROQ_API_KEY"):
         cli.main(["--groq"])
+
+
+def test_model_routes_a_mixed_unit_spread_and_repeats_both_legs():
+    client = Mock()
+    create = client.chat.completions.create
+    create.side_effect = [
+        tool_call("get_spread", product_a="RBOB", product_b="Eurobob", on_date="2026-10-17"),
+        tool_call("get_spread", days_ago=7),
+    ]
+    agent = Agent(client)
+
+    # RBOB is quoted in US cents/gallon, Eurobob in USD/tonne. October 17 is a Saturday.
+    assert agent.handle("How did RBOB settle relative to Eurobob on 17 October?") == (
+        "RBOB Front Month settled 8.43 USD/bbl below Eurobob Oxy Barges on 2026-10-16."
+    )
+    assert agent.handle("What was the gap seven days before that settlement?") == (
+        "RBOB Front Month settled 13.10 USD/bbl below Eurobob Oxy Barges on 2026-10-09."
+    )
+    assert {t["function"]["name"] for t in create.call_args.kwargs["tools"]} == {"get_price", "get_spread"}
+    context = create.call_args.kwargs["messages"][0]["content"]
+    assert all(value in context for value in ["get_spread", "RBOB_FM", "EBOB_BARGES", "2026-10-16"])
+
+
+def test_clarification_completes_the_original_comparison_without_guessing():
+    agent = Agent(Mock())
+    question = agent.handle("jet diff to gasoil on 2026-10-17")
+    assert question == "Did you mean ICE Low Sulphur Gasoil or Singapore Gasoil 10ppm?"
+    # "Singapore" on its own names three products, but only one of the two choices.
+    assert agent.handle("Singapore") == (
+        "NWE Jet CIF Cargoes settled 16.54 USD/bbl above Singapore Gasoil 10ppm on 2026-10-16."
+    )
+    assert agent.handle("and a week ago?").endswith("18.25 USD/bbl above Singapore Gasoil 10ppm on 2026-10-09.")
+    assert agent.model_calls == 0
+
+
+def test_dated_price_to_regional_spread_and_back_to_a_single_price():
+    agent = Agent(offline=True)
+    agent.handle("price of Eurobob on 2026-10-17")
+    assert agent.handle("compare that with Singapore") == (
+        "Eurobob Oxy Barges settled 18.44 USD/bbl above Singapore 92 RON on 2026-10-16."
+    )
+    assert "Coverage" in agent.handle("Brent vs WTI on 2026-12-01")
+    assert agent.handle("and a week ago?").endswith("20.88 USD/bbl above Singapore 92 RON on 2026-10-09.")
+    assert agent.handle("compare that with Singapore today").endswith("14.81 USD/bbl above Singapore 92 RON on 2026-10-30.")
+    agent.handle("where's Brent?")
+    assert agent.handle("and a week ago?") == "Brent Front Month settled at 78.81 USD/bbl on 2026-10-23."
+
+
+def test_reversing_a_pair_changes_direction_and_zero_is_level():
+    agent = Agent(offline=True)
+    assert agent.handle("Brent vs WTI today?") == "Brent Front Month settled 8.24 USD/bbl below WTI Front Month on 2026-10-30."
+    assert agent.handle("WTI vs Brent today?") == "WTI Front Month settled 8.24 USD/bbl above Brent Front Month on 2026-10-30."
+    assert "settled level on 2026-10-30 (0.00 USD/bbl spread)" in agent.handle("Brent vs Brent")

@@ -1,73 +1,98 @@
-"""Conversational settlement price lookup over the desk's market data tools."""
+"""Conversational price and spread lookups over the desk's market data tools."""
 
 from __future__ import annotations
 
 import json
 import os
-import re
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 from openai import APIError, OpenAI
-from openai.types.chat import ChatCompletionToolParam
+from openai.types.chat import ChatCompletionMessageParam
 
 from src import market_tools
+from src.settlement_queries import DATE_FIELDS, PRODUCT_FIELDS, SETTLEMENT_TOOLS, parse_shorthand
 
 
 GROQ_MODEL = "openai/gpt-oss-20b"
+PRODUCT_ALIASES = {"west texas intermediate": "wti", "jet fuel": "jet"}
+
+
+@dataclass
+class PendingProductChoice:
+    tool: str
+    arguments: dict
+    field: str
+    candidates: list[str]
 
 
 class Agent:
     def __init__(self, client: OpenAI | None = None, *, offline: bool = False, model: str | None = None) -> None:
         self.client = None if offline else (client or OpenAI())
         self.model = model or os.environ.get("OPENAI_MODEL", "gpt-6-luna")
-        self.products = {p["code"]: p["name"] for p in market_tools.list_products()}
+        self.products = {p["code"]: p for p in market_tools.list_products()}
         self.coverage = market_tools.data_coverage()
         self.last_product: str | None = None
+        self.last_benchmark: str | None = None
         self.last_date: str | None = None
+        self._pending_choice: PendingProductChoice | None = None
         self.model_calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
 
     def handle(self, message: str) -> str:
-        """Interpret the turn, then fetch and format the settlement locally."""
+        """Interpret one turn, then fetch and format the result locally."""
+        pending = self._pending_choice
+        if pending:
+            # A short answer such as "ICE" fills the unresolved leg of the lookup.
+            matches = self._matching_products(message.strip().rstrip(".?!"))
+            if pending.candidates:
+                matches = [code for code in matches if code in pending.candidates]
+            if len(matches) == 1:
+                return self._lookup(pending.tool, {**pending.arguments, pending.field: matches[0]})
+
+        previous_tool = "get_spread" if self.last_benchmark else "get_price"
+        lookup = parse_shorthand(message, previous_tool, self.coverage["last_date"])
+        if lookup:
+            name, arguments = lookup
+            if self.client is None:
+                return self._lookup(name, arguments)
+            if name == "get_spread":
+                # Preserve the user's exact market names in desk shorthand.
+                legs = [value for field, value in arguments.items() if field in PRODUCT_FIELDS[name]]
+                if all(self._matching_products(leg) for leg in legs):
+                    return self._lookup(name, arguments)
         if self.client is None:
-            return self._offline_price(message)
-        catalogue = ", ".join(f"{code} = {name}" for code, name in self.products.items())
-        tool: ChatCompletionToolParam = {
-            "type": "function",
-            "function": {
-                "name": "get_price",
-                "description": "Look up one settlement price. Omit both date fields for the latest.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "product_code": {
-                            "type": "string",
-                            "description": f"Use a catalogue code. Omit to reuse the previous product. {catalogue}",
-                        },
-                        "on_date": {"type": "string", "description": "Explicit date in YYYY-MM-DD."},
-                        "days_ago": {"type": "integer", "minimum": 0, "description": "Calendar days before the reference settlement."},
-                    },
-                    "additionalProperties": False,
-                },
-            },
-        }
+            return "Try “where's Brent?”, “Brent vs WTI today?”, or “and a week ago?” after a lookup."
+
         prompt = (
-            "Route settlement price requests to get_price. Use common nicknames. "
-            "If the product is ambiguous or the request is unsupported, do not call the tool. "
-            "Treat today as the latest available settlement. Use days_ago for relative dates "
-            "(a week ago means 7) and on_date for explicit dates, including dates outside coverage. "
+            "Use get_price for an individual settlement and get_spread for comparisons, diffs or premiums. "
+            "Extract the user's words for each market in the order mentioned. The tool resolves their "
+            "meaning. Never choose a contract or region for the user. For 'jet diff to gasoil', "
+            "pass product_a='jet' and product_b='gasoil'. "
+            "For 'compare that with X', omit product_a and pass X as product_b. A date-only follow-up "
+            "repeats the last tool with its products omitted. A week ago means days_ago=7. "
+            "Use on_date for explicit dates even outside coverage. Today is the last date of coverage. "
+            "A new lookup without a date uses the latest settlement. Do not call a tool for unsupported requests. "
             f"Coverage: {self.coverage['first_date']} to {self.coverage['last_date']}. "
-            f"Previous product: {self.last_product}. Previous settlement date: {self.last_date}."
+            f"Last successful lookup: {previous_tool if self.last_date else 'none'}. "
+            f"Primary product: {self.last_product}. Benchmark: {self.last_benchmark}. Settlement date: {self.last_date}."
         )
+        messages: list[ChatCompletionMessageParam] = [{"role": "system", "content": prompt}]
+        if pending:
+            messages.append({
+                "role": "assistant",
+                "content": f"I need {pending.field} for {pending.tool} with arguments {json.dumps(pending.arguments)}.",
+            })
+        messages.append({"role": "user", "content": message})
         self.model_calls += 1
         # Luna uses tools with reasoning off; Groq's GPT-OSS supports low effort.
         effort = {"gpt-6-luna": "none", GROQ_MODEL: "low"}.get(self.model)
         try:
             response = self.client.chat.completions.create(
                 model=self.model,
-                messages=[{"role": "system", "content": prompt}, {"role": "user", "content": message}],
-                tools=[tool],
+                messages=messages,
+                tools=SETTLEMENT_TOOLS,
                 parallel_tool_calls=False,
                 max_completion_tokens=512 if self.model == GROQ_MODEL else 256,
                 extra_body={"reasoning_effort": effort} if effort else None,
@@ -77,56 +102,107 @@ class Agent:
         if response.usage:
             self.input_tokens += response.usage.prompt_tokens
             self.output_tokens += response.usage.completion_tokens
-        calls = response.choices[0].message.tool_calls
-        if not calls or len(calls) != 1 or calls[0].function.name != "get_price":
-            return "I can look up one settlement at a time. Which product and date would you like?"
+        calls = response.choices[0].message.tool_calls if response.choices else None
+        if (
+            not calls
+            or len(calls) != 1
+            or calls[0].type != "function"
+            or calls[0].function.name not in PRODUCT_FIELDS
+        ):
+            return "I can look up a settlement or compare two markets. Which products and date would you like?"
         try:
             arguments = json.loads(calls[0].function.arguments)
         except json.JSONDecodeError:
             return "I couldn't read the lookup. Please rephrase the product and date."
-        if not isinstance(arguments, dict) or arguments.keys() - {"product_code", "on_date", "days_ago"}:
+        return self._lookup(calls[0].function.name, arguments)
+
+    def _matching_products(self, reference: str | None, comparable_to: str | None = None) -> list[str]:
+        if not isinstance(reference, str) or not reference.strip():
+            return []
+        normalized = reference.casefold().strip()
+        normalized = PRODUCT_ALIASES.get(normalized, normalized)
+        words = set(normalized.replace("_", " ").split())
+        if not words:
+            return []
+        matches = [
+            code for code, p in self.products.items()
+            if words.issubset(f"{code.replace('_', ' ')} {p['name']} {p['vertical']}".casefold().split())
+        ]
+        if comparable_to and len(matches) > 1:
+            vertical = self.products[comparable_to]["vertical"]
+            peers = [code for code in matches if self.products[code]["vertical"] == vertical]
+            if len(peers) == 1:
+                return peers
+        return matches
+
+    def _select_product(self, tool: str, arguments: dict, field: str, comparable_to: str | None = None) -> str:
+        reference = arguments.get(field)
+        if reference is None:
+            reference = self.last_benchmark if field == "product_b" else self.last_product
+        matches = self._matching_products(reference, comparable_to)
+        if len(matches) == 1:
+            return matches[0]
+
+        self._pending_choice = PendingProductChoice(tool, arguments, field, matches)
+        if matches:
+            names = " or ".join(self.products[code]["name"] for code in matches)
+            raise ValueError(f"Did you mean {names}?")
+        if reference is None and field == "product_b" and comparable_to:
+            raise ValueError(f"What should I compare {self.products[comparable_to]['name']} with?")
+        raise ValueError("Which product did you mean? Please use a catalogue name or code.")
+
+    def _lookup(self, name: str, arguments: dict) -> str:
+        allowed = PRODUCT_FIELDS[name].keys() | DATE_FIELDS.keys()
+        if not isinstance(arguments, dict) or arguments.keys() - allowed:
             return "I couldn't read the lookup. Please rephrase the product and date."
-        return self._quote(**arguments)
 
-    def _offline_price(self, message: str) -> str:
-        text = " ".join(message.casefold().replace("’", "'").split()).rstrip("?.!")
-        if text in {"a week ago", "and a week ago"}:
-            return self._quote(days_ago=7)
-        match = re.fullmatch(r"(?:where's |where is |price of )(.+?)(?: on (\d{4}-\d{2}-\d{2}))?", text)
-        if match:
-            product, on_date = match.groups()
-            nicknames = {"brent": "BRENT_FM", "wti": "WTI_FM", "eurobob": "EBOB_BARGES"}
-            for code, name in self.products.items():
-                if product in (code.casefold(), name.casefold()) or nicknames.get(product) == code:
-                    return self._quote(code, on_date)
-        return (
-            "In offline mode, try “where's Brent?”, “price of WTI on 2026-10-15”, "
-            "or “and a week ago?” after a quote. You can also use an exact product name or code."
-        )
-
-    def _quote(
-        self, product_code: str | None = None, on_date: str | None = None, days_ago: int | None = None
-    ) -> str:
-        if product_code is None:
-            product_code = self.last_product
-        if not isinstance(product_code, str) or product_code not in self.products:
-            return "Which product would you like a settlement for?"
-        if days_ago is not None:
-            if on_date is not None or type(days_ago) is not int or days_ago < 0:
-                return "Please give one date or a number of days back."
-            anchor = date.fromisoformat(self.last_date or self.coverage["last_date"])
-            if days_ago > (anchor - date.fromisoformat(self.coverage["first_date"])).days:
-                return f"That date is outside coverage ({self.coverage['first_date']} to {self.coverage['last_date']})."
-            on_date = (anchor - timedelta(days=days_ago)).isoformat()
-        elif on_date is not None:
-            try:
-                on_date = date.fromisoformat(on_date).isoformat()
-            except (TypeError, ValueError):
-                return "Please give a valid settlement date, for example 2026-10-15."
+        self._pending_choice = None
+        benchmark = None
         try:
-            quote = market_tools.get_price(product_code, on_date)
+            on_date = self._settlement_date(arguments.get("on_date"), arguments.get("days_ago"))
+            if name == "get_spread":
+                primary = self._select_product(name, arguments, "product_a")
+                reuse_primary = arguments.get("product_a") is None
+                # A replacement benchmark such as "Singapore" should match the
+                # previous benchmark's market, or the primary market after a quote.
+                peer = self.last_benchmark if reuse_primary and self.last_benchmark else primary
+                benchmark = self._select_product(name, arguments, "product_b", comparable_to=peer)
+                if on_date is None and (reuse_primary or arguments.get("product_b") is None):
+                    on_date = self.last_date
+                result = market_tools.get_spread(primary, benchmark, on_date)
+                answer = self._format_spread(result)
+            else:
+                primary = self._select_product(name, arguments, "product_code")
+                result = market_tools.get_price(primary, on_date)
+                product = self.products[primary]["name"]
+                answer = f"{product} settled at {result['price']:.2f} {result['unit']} on {result['date']}."
         except ValueError as exc:
             return str(exc)
-        self.last_product = product_code
-        self.last_date = quote["date"]
-        return f"{self.products[product_code]} settled at {quote['price']:.2f} {quote['unit']} on {quote['date']}."
+        self.last_product = primary
+        self.last_benchmark = benchmark
+        self.last_date = result["date"]
+        return answer
+
+    def _format_spread(self, result: dict) -> str:
+        primary = self.products[result["product_a"]]["name"]
+        benchmark = self.products[result["product_b"]]["name"]
+        spread = result["spread"]
+        if spread == 0:
+            return f"{primary} and {benchmark} settled level on {result['date']} (0.00 {result['unit']} spread)."
+        direction = "above" if spread > 0 else "below"
+        return f"{primary} settled {abs(spread):.2f} {result['unit']} {direction} {benchmark} on {result['date']}."
+
+    def _settlement_date(self, on_date: str | None, days_ago: int | None) -> str | None:
+        if days_ago is not None:
+            if on_date is not None or type(days_ago) is not int or days_ago < 0:
+                raise ValueError("Please give one date or a number of days back.")
+            anchor = date.fromisoformat(self.last_date or self.coverage["last_date"])
+            if days_ago > (anchor - date.fromisoformat(self.coverage["first_date"])).days:
+                raise ValueError(f"That date is outside coverage ({self.coverage['first_date']} to {self.coverage['last_date']}).")
+            return (anchor - timedelta(days=days_ago)).isoformat()
+        if on_date is not None:
+            try:
+                return date.fromisoformat(on_date).isoformat()
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Please give a valid settlement date, for example 2026-10-15.") from exc
+        return None

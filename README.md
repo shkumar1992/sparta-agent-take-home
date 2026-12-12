@@ -6,9 +6,9 @@ Our analysts answer the same kinds of questions all day. The data sits behind a 
 
 You'll build that agent in Python, directly on the official `openai` SDK. No agent frameworks.
 
-## Run the price lookup MVP
+## Run the price and market comparison CLI
 
-With Python 3.11+, try the two-turn price lookup locally for free:
+With Python 3.11+, run these commands to try the agent locally.
 
 ```sh
 python -m venv .venv
@@ -17,15 +17,24 @@ python -m pip install -r requirements.txt
 python -m src.cli --offline
 ```
 
-Ask `where's brent?`, then `and a week ago?` in the same session. The first
-quote uses the latest settlement in the synthetic dataset. The follow-up goes
-back seven calendar days from the reported settlement date. Each reply shows
-the actual trading date and the product's native unit. Type `/quit` to exit.
+Ask `where's brent?` for the latest synthetic settlement in its native unit.
+Try `Brent vs WTI today?` to see which settled higher and by how much in
+USD/bbl. The market API converts both legs before calculating the spread.
+In either case, `and a week ago?` repeats the last lookup seven calendar days
+before the reported settlement date.
+
+For a dated comparison, try `price of Eurobob on 2026-10-15`, then
+`compare that with Singapore`. The agent keeps the settlement date and uses
+the Singapore gasoline benchmark. If you ask `jet diff to gasoil`, it offers
+both gasoil contracts. Reply `ICE` or `Singapore` to complete the comparison.
+Type `/quit` to exit.
 
 For model-backed natural language, set `OPENAI_API_KEY` in your environment
 and run `python -m src.cli`. The model defaults to `gpt-6-luna` and can be
 selected with `OPENAI_MODEL`. Offline mode makes zero API calls, even if a
-key is configured.
+key is configured. In model-backed modes, familiar comparison shorthand such
+as `Brent vs WTI` also runs locally. Free-form comparisons use the model to
+extract the markets and date, then call the same local spread function.
 
 To use GroqCloud, set `GROQ_API_KEY` and run `python -m src.cli --groq`.
 This uses the same OpenAI SDK with Groq's endpoint and its `openai/gpt-oss-20b`
