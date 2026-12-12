@@ -6,6 +6,29 @@ Our analysts answer the same kinds of questions all day. The data sits behind a 
 
 You'll build that agent in Python, directly on the official `openai` SDK. No agent frameworks.
 
+## Run the price lookup MVP
+
+With Python 3.11+, try the two-turn price lookup locally for free:
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m src.cli --offline
+```
+
+Ask `where's brent?`, then `and a week ago?` in the same session. The first
+quote uses the latest settlement in the synthetic dataset. The follow-up goes
+back seven calendar days from the reported settlement date. Each reply shows
+the actual trading date and the product's native unit. Type `/quit` to exit.
+
+For model-backed natural language, set `OPENAI_API_KEY` in your environment
+and run `python -m src.cli`. The model defaults to `gpt-6-luna` and can be
+selected with `OPENAI_MODEL`. Offline mode makes zero API calls, even if a
+key is configured.
+Run `python -m pytest -q` for the offline checks, which use simulated model
+tool calls and the supplied market data. They require no key or API credit.
+
 ## What you get
 
 ```
