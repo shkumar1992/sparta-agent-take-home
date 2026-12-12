@@ -26,6 +26,14 @@ For model-backed natural language, set `OPENAI_API_KEY` in your environment
 and run `python -m src.cli`. The model defaults to `gpt-6-luna` and can be
 selected with `OPENAI_MODEL`. Offline mode makes zero API calls, even if a
 key is configured.
+
+To use GroqCloud, set `GROQ_API_KEY` and run `python -m src.cli --groq`.
+This uses the same OpenAI SDK with Groq's endpoint and its `openai/gpt-oss-20b`
+model. You can also store the key in `~/.config/sparta-market-agent/groq-api-key`
+with read and write permissions only for your user (mode `600`). The environment
+variable takes precedence. Create the key in your Free Plan organization to use
+its free quota. [GroqCloud API keys](https://console.groq.com/keys)
+
 Run `python -m pytest -q` for the offline checks, which use simulated model
 tool calls and the supplied market data. They require no key or API credit.
 

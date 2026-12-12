@@ -1,6 +1,7 @@
 import json
 from unittest.mock import Mock
 
+import pytest
 from openai.types.chat import ChatCompletion
 
 from src import cli
@@ -82,3 +83,41 @@ def test_offline_cli_never_constructs_an_api_client(monkeypatch, capsys):
     transcript = capsys.readouterr().out
     assert "79.96 USD/bbl on 2026-10-30" in transcript
     assert "78.81 USD/bbl on 2026-10-23" in transcript
+
+
+def test_groq_cli_selects_its_own_credentials_endpoint_and_model(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("OPENAI_CUSTOM_HEADERS", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "unused-openai-test-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://unused.invalid")
+    monkeypatch.setenv("OPENAI_MODEL", "unused-openai-test-model")
+    key_file = tmp_path / ".config/sparta-market-agent/groq-api-key"
+    key_file.parent.mkdir(parents=True)
+    key_file.write_text("file-test-key\n")
+    client = Mock()
+    factory = Mock(return_value=client)
+    monkeypatch.setattr(cli, "OpenAI", factory)
+    create = client.chat.completions.create
+    create.return_value = price_call(product_code="BRENT_FM")
+    for source, key in [("env", "env-test-key"), ("file", "file-test-key")]:
+        if source == "env":
+            monkeypatch.setenv("GROQ_API_KEY", key)
+        else:
+            monkeypatch.delenv("GROQ_API_KEY")
+        turns = iter(["where's brent?", "/quit"])
+        monkeypatch.setattr("builtins.input", lambda prompt: next(turns))
+        cli.main(["--groq"])
+        config = factory.call_args.kwargs
+        assert config["api_key"] == key
+        assert config["base_url"] == "https://api.groq.com/openai/v1"
+        assert create.call_args.kwargs["model"] == "openai/gpt-oss-20b"
+        assert "79.96 USD/bbl" in capsys.readouterr().out
+
+
+def test_groq_without_groq_key_does_not_use_openai_key(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_CUSTOM_HEADERS", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "unused-openai-test-key")
+    with pytest.raises(SystemExit, match="Set GROQ_API_KEY"):
+        cli.main(["--groq"])

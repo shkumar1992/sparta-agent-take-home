@@ -13,9 +13,13 @@ from openai.types.chat import ChatCompletionToolParam
 from src import market_tools
 
 
+GROQ_MODEL = "openai/gpt-oss-20b"
+
+
 class Agent:
-    def __init__(self, client: OpenAI | None = None, *, offline: bool = False) -> None:
+    def __init__(self, client: OpenAI | None = None, *, offline: bool = False, model: str | None = None) -> None:
         self.client = None if offline else (client or OpenAI())
+        self.model = model or os.environ.get("OPENAI_MODEL", "gpt-6-luna")
         self.products = {p["code"]: p["name"] for p in market_tools.list_products()}
         self.coverage = market_tools.data_coverage()
         self.last_product: str | None = None
@@ -57,16 +61,16 @@ class Agent:
             f"Previous product: {self.last_product}. Previous settlement date: {self.last_date}."
         )
         self.model_calls += 1
-        model = os.environ.get("OPENAI_MODEL", "gpt-6-luna")
+        # Luna uses tools with reasoning off; Groq's GPT-OSS supports low effort.
+        effort = {"gpt-6-luna": "none", GROQ_MODEL: "low"}.get(self.model)
         try:
             response = self.client.chat.completions.create(
-                model=model,
+                model=self.model,
                 messages=[{"role": "system", "content": prompt}, {"role": "user", "content": message}],
                 tools=[tool],
                 parallel_tool_calls=False,
-                max_completion_tokens=256,
-                # Luna supports Chat Completions tools with reasoning disabled.
-                extra_body={"reasoning_effort": "none"} if model == "gpt-6-luna" else None,
+                max_completion_tokens=512 if self.model == GROQ_MODEL else 256,
+                extra_body={"reasoning_effort": effort} if effort else None,
             )
         except APIError:
             return "The model request failed. Check your API key, model, usage limits and connection."
