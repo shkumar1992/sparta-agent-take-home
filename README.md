@@ -1,0 +1,65 @@
+# Take-home: Build a Market Data Agent
+
+## The situation
+
+Our analysts answer the same kinds of questions all day. The data sits behind a handful of internal functions. We want a conversational agent in front of those functions: the user types a question in plain English, the agent works out what they're asking, calls the right function(s), and answers.
+
+You'll build that agent in Python, directly on the official `openai` SDK. No agent frameworks.
+
+## What you get
+
+```
+sparta-agent-take-home/
+├── README.md            ← you are here
+├── requirements.txt
+└── src/
+    ├── market_tools.py  ← the functions your agent can call (already implemented, mock data)
+    ├── agent.py         ← your starting point (mostly empty)
+    └── cli.py           ← a tiny REPL that talks to your agent
+```
+
+`market_tools.py` is the "internal API". Treat it as something another team owns: you can read it, wrap it and call it, but don't change its behaviour.
+
+## What users should be able to ask
+
+1. **"Where's X?"** — Price checks. A user asks for the price of a product, today or on some other day.
+   > *where's brent* · *what did eurobob settle at on 15 Oct* · *and a week ago?*
+
+2. **"X vs Y"** — Comparing markets. A user wants to know how two products stand against each other.
+   > *brent vs wti today?* · *jet diff to gasoil* · *compare that with singapore*
+
+3. **"How has X moved?"** — Moves over time. A user wants to know what a product has done over a period: direction, size of the move, how choppy it's been.
+   > *is naphtha up or down this week* · *how's ICE gasoil moved since september?* · *which one's more volatile?*
+
+4. **"What's going on in X?"** — Market colour. A user wants the desk's view on a market, and then digs into it.
+   > *whats going on in gasoline* · *summarise it in 2 lines* · *anything about inventories?*
+
+Users aren't careful. They use nicknames, leave things out, ask follow-ups that only make sense in context, and sometimes ask for things we can't do.
+
+### How it will be used
+
+- More than one analyst uses it, and people come back to a conversation later.
+- We'll run it at volume, so the LLM bill matters.
+
+## Rules
+
+- Python 3.11+. Use the `openai` package for model calls. Any model you like.
+- You can use any coding assistant you want. You must be able to explain and defend every line.
+- Aim for around **4 hours**. Don't gold-plate. We'd rather see clear thinking on a smaller scope than a sprawling system.
+
+## What to send back
+
+1. A git repo (zip or link) with your code. Keep the commit history.
+2. A `DESIGN.md` (1–2 pages) covering:
+   - The assumptions you made, and the questions you would have asked a product owner if you could
+   - How the agent goes from a user message to a function call
+   - What the agent remembers within a conversation and across sessions, and what you chose *not* to keep
+   - What you did to keep LLM usage efficient, and how you know it worked (numbers beat adjectives)
+   - What breaks first at 100x usage, and what you'd do next with another week
+3. Instructions to run it: `OPENAI_API_KEY=... python -m src.cli` should be enough.
+
+Tests are welcome. We care more about which things you chose to test than about coverage.
+
+## What happens next
+
+We'll book a 60-minute session where you walk us through your solution, we run it together, and we change a requirement live to see how the design flexes.
