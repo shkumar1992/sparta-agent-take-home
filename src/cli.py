@@ -37,9 +37,9 @@ def groq_agent() -> Agent:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Look up synthetic settlement prices and compare markets.")
+    parser = argparse.ArgumentParser(description="Look up synthetic prices, spreads, historical moves and volatility.")
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--offline", action="store_true", help="Run local price and spread lookups with no API calls.")
+    modes.add_argument("--offline", action="store_true", help="Run local market-data queries with no API calls.")
     modes.add_argument("--groq", action="store_true", help="Use GroqCloud for natural-language routing.")
     args = parser.parse_args(argv)
     if args.groq:

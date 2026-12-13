@@ -176,3 +176,19 @@ def test_reversing_a_pair_changes_direction_and_zero_is_level():
     assert agent.handle("Brent vs WTI today?") == "Brent Front Month settled 8.24 USD/bbl below WTI Front Month on 2026-10-30."
     assert agent.handle("WTI vs Brent today?") == "WTI Front Month settled 8.24 USD/bbl above Brent Front Month on 2026-10-30."
     assert "settled level on 2026-10-30 (0.00 USD/bbl spread)" in agent.handle("Brent vs Brent")
+
+
+def test_model_routes_historical_questions_without_receiving_price_rows():
+    client = Mock()
+    create = client.chat.completions.create
+    create.side_effect = [
+        tool_call("get_price_move", product_code="naphtha", start_date="2026-10-26"),
+        tool_call("compare_volatility", product_a="Brent", product_b="WTI"),
+    ]
+    agent = Agent(client)
+    assert "-2.93%" in agent.handle("How much ground did naphtha lose?")
+    assert "1.87% for Brent" in agent.handle("Which crude swung more over the same period?")
+    assert {t["function"]["name"] for t in create.call_args.kwargs["tools"]} >= {"get_price_move", "compare_volatility"}
+    messages = create.call_args.kwargs["messages"]
+    assert [m["role"] for m in messages] == ["system", "user"]
+    assert "2026-10-26" in messages[0]["content"] and "643.70" not in str(messages)

@@ -1,6 +1,8 @@
 """Date windows and local calculations for historical settlement questions."""
 
 from datetime import date, timedelta
+from itertools import pairwise
+from statistics import stdev
 
 from src import market_tools
 
@@ -54,3 +56,34 @@ def price_move(product: dict, window: tuple[str, str]) -> tuple[str, str]:
         f"between {first['date']} and {last['date']} ({change:+.2f} {last['unit']}, {percent})."
     )
     return answer, last["date"]
+
+
+def _daily_returns(product_code: str, window: tuple[str, str]) -> dict[tuple[str, str], float]:
+    return {
+        (prior["date"], current["date"]): 100 * (current["price"] - prior["price"]) / prior["price"]
+        for prior, current in pairwise(settlements(product_code, window))
+        if prior["price"] != 0
+    }
+
+
+def compare_volatility(primary: dict, benchmark: dict, window: tuple[str, str]) -> tuple[str, str]:
+    first = _daily_returns(primary["code"], window)
+    second = first if primary["code"] == benchmark["code"] else _daily_returns(benchmark["code"], window)
+    # Match both ends so a multi-session gap cannot be paired with a one-day return.
+    intervals = sorted(first.keys() & second.keys())
+    if len(intervals) < 2:
+        raise ValueError(f"Volatility needs at least two matched close-to-close returns between {window[0]} and {window[1]}.")
+    first_vol = stdev(first[interval] for interval in intervals)
+    second_vol = stdev(second[interval] for interval in intervals)
+    if round(first_vol, 2) == round(second_vol, 2):
+        verdict = "Daily volatility was tied to two decimal places"
+    else:
+        higher = primary if first_vol > second_vol else benchmark
+        verdict = f"{higher['name']} was more volatile"
+    start, end = intervals[0][0], intervals[-1][1]
+    answer = (
+        f"{verdict} from {start} to {end}. Daily volatility was {first_vol:.2f}% for {primary['name']} "
+        f"and {second_vol:.2f}% for {benchmark['name']} "
+        f"(sample standard deviation of {len(intervals)} matched daily percentage returns)."
+    )
+    return answer, end

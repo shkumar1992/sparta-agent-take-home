@@ -9,19 +9,21 @@ from openai.types.chat import ChatCompletionToolParam
 from src.history import week_to_date
 
 
+PAIR_FIELDS = {
+    "product_a": "The user's words for the first market. Omit for 'that' or to repeat the first leg.",
+    "product_b": "The user's words for the benchmark. Omit to repeat the previous benchmark.",
+}
 PRODUCT_FIELDS = {
     "get_price": {"product_code": "The user's words for the market. Omit to reuse the last primary product."},
     "get_price_move": {"product_code": "The market whose settlements should be compared over time."},
-    "get_spread": {
-        "product_a": "The user's words for the first market. Omit for 'that' or to repeat the first leg.",
-        "product_b": "The user's words for the benchmark. Omit to repeat the previous benchmark.",
-    },
+    "get_spread": PAIR_FIELDS,
+    "compare_volatility": PAIR_FIELDS,
 }
 DATE_FIELDS = {
     "on_date": {"type": "string", "description": "An absolute date in YYYY-MM-DD format."},
     "days_ago": {"type": "integer", "minimum": 0, "description": "Calendar days before the reference settlement."},
 }
-HISTORY_TOOLS = {"get_price_move"}
+HISTORY_TOOLS = {"get_price_move", "compare_volatility"}
 RANGE_FIELDS = {
     "start_date": {"type": "string", "description": "Inclusive first date in YYYY-MM-DD format."},
     "end_date": {"type": "string", "description": "Inclusive last date. A start date alone means through latest."},
@@ -56,19 +58,19 @@ SETTLEMENT_TOOLS = [
     _settlement_tool("get_price", "Look up a single product's settlement in its native unit."),
     _settlement_tool("get_spread", "Return product A minus product B after converting both settlements to USD/bbl."),
     _settlement_tool("get_price_move", "Calculate direction, native-unit change and percentage change over a date range."),
+    _settlement_tool("compare_volatility", "Compare the variability of two markets' daily percentage returns over the same window."),
 ]
 
 
 def _split_history_period(text: str, latest: str) -> tuple[str, dict]:
-    if text.endswith(" this week"):
+    week = re.search(r" (this|last) week(?=$|[,:])", text)
+    if week:
         start, end = week_to_date(latest)
-        return text.removesuffix(" this week"), {"start_date": start, "end_date": end}
-    if text.endswith(" last week"):
-        monday = date.fromisoformat(week_to_date(latest)[0])
-        return text.removesuffix(" last week"), {
-            "start_date": (monday - timedelta(days=7)).isoformat(),
-            "end_date": (monday - timedelta(days=3)).isoformat(),
-        }
+        if week[1] == "last":
+            monday = date.fromisoformat(start)
+            start = (monday - timedelta(days=7)).isoformat()
+            end = (monday - timedelta(days=3)).isoformat()
+        return text[:week.start()] + text[week.end():], {"start_date": start, "end_date": end}
     dates = re.fullmatch(r"(.+) from (\d{4}-\d{2}-\d{2}) (?:to|through) (\d{4}-\d{2}-\d{2})", text)
     if dates:
         return dates[1], {"start_date": dates[2], "end_date": dates[3]}
@@ -90,6 +92,18 @@ def parse_shorthand(message: str, previous_tool: str, latest_date: str) -> tuple
         return previous_tool, {"days_ago": 7}
 
     question, period = _split_history_period(text, latest_date)
+    if re.search(r"\b(volatility|volatile)\b", question):
+        which = r"which (?:one's|(?:one )?(?:is|was)) more volatile"
+        if re.fullmatch(which, question):
+            return "compare_volatility", period
+        markets = re.sub(rf"^(?:{which}[,:]? |(?:compare )?(?:the )?volatility (?:of|between) )", "", question)
+        markets = re.sub(r" volatility(?: comparison)?$", "", markets.removeprefix("compare "))
+        if markets.endswith(" more volatile") and markets.startswith(("is ", "was ")):
+            markets = markets.split(" ", 1)[1].removesuffix(" more volatile")
+        pair = re.fullmatch(r"(.+?) (?:vs\.?|versus|and|or|with) (.+)", markets)
+        if pair:
+            return "compare_volatility", {**period, "product_a": pair[1], "product_b": pair[2]}
+        return None
     move = re.fullmatch(r"(?:is )?(.+?) up or down", question)
     if not move:
         move = re.fullmatch(r"(?:how has|how's|how did) (.+?) (?:move|moved)", question)

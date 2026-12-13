@@ -6,7 +6,7 @@ Our analysts answer the same kinds of questions all day. The data sits behind a 
 
 You'll build that agent in Python, directly on the official `openai` SDK. No agent frameworks.
 
-## Run the price and market comparison CLI
+## Run the market data CLI
 
 With Python 3.11+, run these commands to try the agent locally.
 
@@ -35,6 +35,13 @@ from the first to the last settlement in the dataset's latest calendar week
 `how's ICE gasoil moved since September?` or specify `from YYYY-MM-DD to YYYY-MM-DD`.
 Only settlements inside the requested range count. After a historical lookup,
 `and a week ago?` shifts both ends of the range back seven calendar days.
+
+Try `Brent vs WTI volatility this week`, or ask `which one's more volatile?`
+after comparing two settlements. Volatility is the sample standard deviation
+of daily close-to-close percentage returns, reported without annualizing.
+Both markets use the same return intervals, with at least two matched returns.
+An omitted period reuses the last historical range. Otherwise it defaults to
+the latest data week, or the week through the quoted date for a follow-up.
 
 For model-backed natural language, set `OPENAI_API_KEY` in your environment
 and run `python -m src.cli`. The model defaults to `gpt-6-luna` and can be

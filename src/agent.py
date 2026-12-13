@@ -65,12 +65,14 @@ class Agent:
                 if all(self._matching_products(leg) for leg in legs):
                     return self._lookup(name, arguments)
         if self.client is None:
-            return "Try “where's Brent?”, “Brent vs WTI today?”, or “is naphtha up or down this week?”"
+            return "Try “where's Brent?”, “Brent vs WTI today?”, “is naphtha up or down this week?” or “Brent vs WTI volatility”."
 
         monday, latest = history.week_to_date(self.coverage["last_date"])
         prompt = (
             "Use get_price for an individual settlement and get_spread for comparisons, diffs or premiums. "
             "Use get_price_move for the direction, size or percentage change of one market over a period. "
+            "Use compare_volatility for which of two markets was more volatile or choppier. "
+            "For 'which one' after a spread, omit both products to reuse that pair. "
             f"For 'this week' use start_date={monday} and end_date={latest}. "
             "For 'since' a month use its first calendar day. Omit history dates to reuse the last range. "
             "Extract the user's words for each market in the order mentioned. The tool resolves their "
@@ -115,7 +117,7 @@ class Agent:
             or calls[0].type != "function"
             or calls[0].function.name not in PRODUCT_FIELDS
         ):
-            return "I can look up a settlement, compare markets or measure a move. Which markets and dates would you like?"
+            return "I can look up settlements, spreads, moves or comparative volatility. Which markets and dates would you like?"
         try:
             arguments = json.loads(calls[0].function.arguments)
         except json.JSONDecodeError:
@@ -165,30 +167,39 @@ class Agent:
         self._pending_choice = None
         benchmark = None
         window = None
+        on_date = None
+        reuse_product = any(arguments.get(field) is None for field in PRODUCT_FIELDS[name])
         try:
             if name in HISTORY_TOOLS:
-                anchor = self.last_date if arguments.get("product_code") is None else None
+                anchor = self.last_date if reuse_product else None
                 window = history.history_window(arguments, self.coverage["last_date"], anchor, self.last_window)
-                primary = self._select_product(name, arguments, "product_code")
-                answer, resolved_date = history.price_move(self.products[primary], window)
             else:
                 on_date = self._settlement_date(arguments.get("on_date"), arguments.get("days_ago"))
-                if name == "get_spread":
-                    primary = self._select_product(name, arguments, "product_a")
-                    reuse_primary = arguments.get("product_a") is None
-                    # Match a replacement benchmark to the previous benchmark's market.
-                    peer = self.last_benchmark if reuse_primary and self.last_benchmark else primary
-                    benchmark = self._select_product(name, arguments, "product_b", comparable_to=peer)
-                    if on_date is None and (reuse_primary or arguments.get("product_b") is None):
+
+            if "product_b" in PRODUCT_FIELDS[name]:
+                primary = self._select_product(name, arguments, "product_a")
+                reuse_primary = arguments.get("product_a") is None
+                peer = self.last_benchmark if reuse_primary and self.last_benchmark else primary
+                benchmark = self._select_product(name, arguments, "product_b", comparable_to=peer)
+                if window:
+                    answer, resolved_date = history.compare_volatility(
+                        self.products[primary], self.products[benchmark], window
+                    )
+                else:
+                    if on_date is None and reuse_product:
                         on_date = self.last_date
                     result = market_tools.get_spread(primary, benchmark, on_date)
                     answer = self._format_spread(result)
+                    resolved_date = result["date"]
+            else:
+                primary = self._select_product(name, arguments, "product_code")
+                product = self.products[primary]
+                if window:
+                    answer, resolved_date = history.price_move(product, window)
                 else:
-                    primary = self._select_product(name, arguments, "product_code")
                     result = market_tools.get_price(primary, on_date)
-                    product = self.products[primary]["name"]
-                    answer = f"{product} settled at {result['price']:.2f} {result['unit']} on {result['date']}."
-                resolved_date = result["date"]
+                    resolved_date = result["date"]
+                    answer = f"{product['name']} settled at {result['price']:.2f} {result['unit']} on {resolved_date}."
         except ValueError as exc:
             return str(exc)
         self.last_product = primary
