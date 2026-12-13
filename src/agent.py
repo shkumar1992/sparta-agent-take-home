@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from openai import APIError, OpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
-from src import history, market_tools
+from src import commentary, history, market_tools
 from src.settlement_queries import HISTORY_TOOLS, PRODUCT_FIELDS, SETTLEMENT_TOOLS, parse_shorthand, time_fields
 
 
@@ -37,6 +37,7 @@ class Agent:
         self.last_date: str | None = None
         self.last_tool: str | None = None
         self.last_window: tuple[str, str] | None = None
+        self._desk_note: dict | None = None
         self._pending_choice: PendingProductChoice | None = None
         self.model_calls = 0
         self.input_tokens = 0
@@ -53,11 +54,17 @@ class Agent:
             if len(matches) == 1:
                 return self._lookup(pending.tool, {**pending.arguments, pending.field: matches[0]})
 
+        note_request = commentary.parse_request(message)
+        if note_request is not None:
+            reference = note_request.get("vertical")
+            if self.client is None or reference is None or self._matching_products(reference):
+                return self._lookup(commentary.TOOL_NAME, note_request)
+
         previous_tool = self.last_tool or "get_price"
         lookup = parse_shorthand(message, previous_tool, self.coverage["last_date"])
         if lookup:
             name, arguments = lookup
-            if self.client is None:
+            if self.client is None or name == commentary.TOOL_NAME:
                 return self._lookup(name, arguments)
             if name == "get_spread" or name in HISTORY_TOOLS:
                 # Desk shorthand stays local when its product references match the catalogue.
@@ -65,13 +72,19 @@ class Agent:
                 if all(self._matching_products(leg) for leg in legs):
                     return self._lookup(name, arguments)
         if self.client is None:
-            return "Try “where's Brent?”, “Brent vs WTI today?”, “is naphtha up or down this week?” or “Brent vs WTI volatility”."
+            return (
+                "Try “where's Brent?”, “Brent vs WTI today?”, “is naphtha up or down this week?”, "
+                "“Brent vs WTI volatility” or “what’s going on in gasoline?”"
+            )
 
         monday, latest = history.week_to_date(self.coverage["last_date"])
         prompt = (
             "Use get_price for an individual settlement and get_spread for comparisons, diffs or premiums. "
             "Use get_price_move for the direction, size or percentage change of one market over a period. "
             "Use compare_volatility for which of two markets was more volatile or choppier. "
+            "Use get_market_commentary for market colour, desk-note summaries and topic questions. "
+            "For note follow-ups omit the market and date. Pass two_lines=true for a two-line summary "
+            "or topic for the subject to look up in the note. "
             "For 'which one' after a spread, omit both products to reuse that pair. "
             f"For 'this week' use start_date={monday} and end_date={latest}. "
             "For 'since' a month use its first calendar day. Omit history dates to reuse the last range. "
@@ -85,6 +98,7 @@ class Agent:
             f"Coverage: {self.coverage['first_date']} to {self.coverage['last_date']}. "
             f"Last successful lookup: {self.last_tool or 'none'}. Last historical range: {self.last_window}. "
             f"Primary product: {self.last_product}. Benchmark: {self.last_benchmark}. Settlement date: {self.last_date}."
+            f" Current desk note: {self._desk_note['vertical'] if self._desk_note else 'none'}."
         )
         messages: list[ChatCompletionMessageParam] = [{"role": "system", "content": prompt}]
         if pending:
@@ -100,7 +114,7 @@ class Agent:
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=messages,
-                tools=SETTLEMENT_TOOLS,
+                tools=[*SETTLEMENT_TOOLS, commentary.TOOL],
                 parallel_tool_calls=False,
                 max_completion_tokens=512 if self.model == GROQ_MODEL else 256,
                 extra_body={"reasoning_effort": effort} if effort else None,
@@ -115,9 +129,9 @@ class Agent:
             not calls
             or len(calls) != 1
             or calls[0].type != "function"
-            or calls[0].function.name not in PRODUCT_FIELDS
+            or calls[0].function.name not in (*PRODUCT_FIELDS, commentary.TOOL_NAME)
         ):
-            return "I can look up settlements, spreads, moves or comparative volatility. Which markets and dates would you like?"
+            return "I can look up settlements, spreads, historical moves, volatility or desk notes. Which market would you like?"
         try:
             arguments = json.loads(calls[0].function.arguments)
         except json.JSONDecodeError:
@@ -160,6 +174,8 @@ class Agent:
         raise ValueError("Which product did you mean? Please use a catalogue name or code.")
 
     def _lookup(self, name: str, arguments: dict) -> str:
+        if name == commentary.TOOL_NAME:
+            return self._commentary(arguments)
         allowed = PRODUCT_FIELDS[name].keys() | time_fields(name).keys()
         if not isinstance(arguments, dict) or arguments.keys() - allowed:
             return "I couldn't read the lookup. Please rephrase the product and date."
@@ -207,6 +223,49 @@ class Agent:
         self.last_date = resolved_date
         self.last_tool = name
         self.last_window = window
+        self._desk_note = None
+        return answer
+
+    def _commentary(self, arguments: dict) -> str:
+        if not isinstance(arguments, dict) or arguments.keys() - commentary.FIELDS.keys():
+            return "Please rephrase the desk-note request."
+        topic = arguments.get("topic")
+        two_lines = arguments.get("two_lines", False)
+        if type(two_lines) is not bool or (topic is not None and (not isinstance(topic, str) or not topic.strip())):
+            return "Please give a topic or ask for a two-line summary."
+
+        note = self._desk_note
+        reference = arguments.get("vertical")
+        if reference is None and note:
+            vertical = note["vertical"]
+        else:
+            if isinstance(reference, str):
+                reference = reference.casefold().strip().removeprefix("the ").removesuffix(" desk")
+            verticals = {self.products[code]["vertical"] for code in self._matching_products(reference)}
+            if len(verticals) != 1:
+                choices = ", ".join(sorted(verticals or {p["vertical"] for p in self.products.values()}))
+                return f"Which market's desk note would you like? Choose from {choices}, e.g. “what’s going on in gasoline?”"
+            vertical = verticals.pop()
+
+        try:
+            on_date = self._settlement_date(arguments.get("on_date"), arguments.get("days_ago"))
+            if on_date is None:
+                on_date = self.coverage["last_date"]
+                if note and note["vertical"] == vertical and (reference is None or topic or two_lines):
+                    on_date = note["date"]
+            if note is None or (vertical, on_date) != (note["vertical"], note["date"]):
+                note = market_tools.get_market_commentary(vertical, on_date)
+        except ValueError as exc:
+            return str(exc)
+
+        answer = commentary.render(note, topic.strip() if topic else None, two_lines)
+        self._desk_note = note
+        self.last_tool = commentary.TOOL_NAME
+        self.last_date = note["date"]
+        self.last_product = None
+        self.last_benchmark = None
+        self.last_window = None
+        self._pending_choice = None
         return answer
 
     def _format_spread(self, result: dict) -> str:

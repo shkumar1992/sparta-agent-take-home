@@ -37,7 +37,7 @@ def groq_agent() -> Agent:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Look up synthetic prices, spreads, historical moves and volatility.")
+    parser = argparse.ArgumentParser(description="Look up synthetic settlements, historical moves, volatility and desk notes.")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--offline", action="store_true", help="Run local market-data queries with no API calls.")
     modes.add_argument("--groq", action="store_true", help="Use GroqCloud for natural-language routing.")
@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> None:
         except OpenAIError:
             raise SystemExit("Check OPENAI_API_KEY to use the model, or run with --offline.") from None
     if args.offline:
-        print("Offline mode. Try “where's Brent?” or “Brent vs WTI today?”, then “and a week ago?”")
+        print("Offline mode. Try “where's Brent?”, “Brent vs WTI today?” or “what’s going on in gasoline?”")
     print("Type /quit to exit")
 
     while True:

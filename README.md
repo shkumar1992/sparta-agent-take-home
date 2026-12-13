@@ -43,6 +43,22 @@ Both markets use the same return intervals, with at least two matched returns.
 An omitted period reuses the last historical range. Otherwise it defaults to
 the latest data week, or the week through the quoted date for a follow-up.
 
+For desk commentary, try these turns in one CLI session, using either
+`--offline` or `--groq`.
+
+```text
+what’s going on in gasoline?
+summarise it in two lines
+anything about inventories?
+```
+
+The first turn fetches the latest dated gasoline note. The two follow-ups use
+that same full note locally, even when inventories were left out of the overview.
+All three prompts together use one desk-note fetch and zero model calls. For a
+historical note, add `on 2026-10-15` to the opening question. Switching markets
+or dates changes the active note. A successful settlement lookup or exiting the
+CLI clears it.
+
 For model-backed natural language, set `OPENAI_API_KEY` in your environment
 and run `python -m src.cli`. The model defaults to `gpt-6-luna` and can be
 selected with `OPENAI_MODEL`. Offline mode makes zero API calls, even if a

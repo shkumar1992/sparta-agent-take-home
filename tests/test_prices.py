@@ -192,3 +192,26 @@ def test_model_routes_historical_questions_without_receiving_price_rows():
     messages = create.call_args.kwargs["messages"]
     assert [m["role"] for m in messages] == ["system", "user"]
     assert "2026-10-26" in messages[0]["content"] and "643.70" not in str(messages)
+
+
+def test_model_routes_note_followup_without_receiving_the_note(monkeypatch):
+    client = Mock()
+    create = client.chat.completions.create
+    create.side_effect = [
+        tool_call("get_market_commentary", vertical="the gasoline desk", on_date="2026-10-15"),
+        tool_call("get_market_commentary", topic="inventories", two_lines=True),
+    ]
+    body = "Freight eased. Demand held steady. Cargoes traded.\n\nStocks at the terminal fell by 4%."
+    fetch = Mock(return_value={"vertical": "Gasoline", "date": "2026-10-15", "commentary": body})
+    monkeypatch.setattr("src.market_tools.get_market_commentary", fetch)
+    agent = Agent(client)
+
+    assert "Freight eased." in agent.handle("Give me the gasoline desk read for 15 October.")
+    assert agent.handle("Pull out the stock detail briefly.") == (
+        "Gasoline desk note, 2026-10-15.\nStocks at the terminal fell by 4%."
+    )
+    fetch.assert_called_once_with("Gasoline", "2026-10-15")
+    assert "get_market_commentary" in [t["function"]["name"] for t in create.call_args.kwargs["tools"]]
+    messages = create.call_args.kwargs["messages"]
+    assert "Gasoline" in messages[0]["content"] and "2026-10-15" in messages[0]["content"]
+    assert "Freight eased" not in str(messages) and "4%" not in str(messages)
