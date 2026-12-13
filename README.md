@@ -56,8 +56,7 @@ The first turn fetches the latest dated gasoline note. The two follow-ups use
 that same full note locally, even when inventories were left out of the overview.
 All three prompts together use one desk-note fetch and zero model calls. For a
 historical note, add `on 2026-10-15` to the opening question. Switching markets
-or dates changes the active note. A successful settlement lookup or exiting the
-CLI clears it.
+or dates changes the active note. A successful settlement lookup clears it.
 
 For model-backed natural language, set `OPENAI_API_KEY` in your environment
 and run `python -m src.cli`. The model defaults to `gpt-6-luna` and can be
@@ -72,6 +71,31 @@ model. You can also store the key in `~/.config/sparta-market-agent/groq-api-key
 with read and write permissions only for your user (mode `600`). The environment
 variable takes precedence. Create the key in your Free Plan organization to use
 its free quota. [GroqCloud API keys](https://console.groq.com/keys)
+
+### Reopen a conversation
+
+The CLI saves each answered turn. Launch it again under the same local login
+to resume the `main` session and see the last reply. On a shared login, give
+each analyst a profile. Add a session name to keep separate conversations.
+
+```sh
+python -m src.cli --groq --analyst maya --session crude
+```
+
+Ask `Brent vs WTI today?`, type `/quit`, then run the same command and ask
+`and a week ago?`. The CLI remembers the pair and the settlement date.
+It also restores historical windows, unanswered product choices, and the full
+active desk note, so inventory follow-ups can reuse the exact text across
+restarts. You can reopen the same session with `--offline`.
+
+One local SQLite database holds the latest reply and follow-up context per
+analyst and session. It lives at
+`~/.local/state/sparta-market-agent/sessions.sqlite3`, or under
+`$XDG_STATE_HOME/sparta-market-agent/` if set. Access follows the operating
+system account. Profile names organize conversations within that account.
+When two terminals answer from the same starting point, the first saved turn
+wins. The other terminal shows the newer reply so you can re-enter the question
+with that context.
 
 Run `python -m pytest -q` for the offline checks, which use simulated model
 tool calls and the supplied market data. They require no key or API credit.

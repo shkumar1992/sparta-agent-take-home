@@ -4,26 +4,18 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
 from datetime import date, timedelta
 
 from openai import APIError, OpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
 from src import commentary, history, market_tools
+from src.sessions import Conversation, PendingProductChoice
 from src.settlement_queries import HISTORY_TOOLS, PRODUCT_FIELDS, SETTLEMENT_TOOLS, parse_shorthand, time_fields
 
 
 GROQ_MODEL = "openai/gpt-oss-20b"
 PRODUCT_ALIASES = {"west texas intermediate": "wti", "jet fuel": "jet"}
-
-
-@dataclass
-class PendingProductChoice:
-    tool: str
-    arguments: dict
-    field: str
-    candidates: list[str]
 
 
 class Agent:
@@ -32,16 +24,26 @@ class Agent:
         self.model = model or os.environ.get("OPENAI_MODEL", "gpt-6-luna")
         self.products = {p["code"]: p for p in market_tools.list_products()}
         self.coverage = market_tools.data_coverage()
-        self.last_product: str | None = None
-        self.last_benchmark: str | None = None
-        self.last_date: str | None = None
-        self.last_tool: str | None = None
-        self.last_window: tuple[str, str] | None = None
-        self._desk_note: dict | None = None
-        self._pending_choice: PendingProductChoice | None = None
+        self.restore(Conversation())
         self.model_calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
+
+    def restore(self, context: Conversation) -> None:
+        self.last_product = context.last_product
+        self.last_benchmark = context.last_benchmark
+        self.last_date = context.last_date
+        self.last_tool = context.last_tool
+        self.last_window = context.last_window
+        self._desk_note = context.desk_note
+        self._pending_choice = context.pending_choice
+
+    def snapshot(self) -> Conversation:
+        return Conversation(
+            last_product=self.last_product, last_benchmark=self.last_benchmark,
+            last_date=self.last_date, last_tool=self.last_tool, last_window=self.last_window,
+            desk_note=self._desk_note, pending_choice=self._pending_choice,
+        )
 
     def handle(self, message: str) -> str:
         """Interpret one turn, then fetch and format the result locally."""

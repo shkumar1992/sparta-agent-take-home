@@ -9,12 +9,16 @@ Type /quit to exit. Extend this however you need.
 from __future__ import annotations
 
 import argparse
+import getpass
 import os
+import sqlite3
 from pathlib import Path
 
 from openai import OpenAI, OpenAIError
+from pydantic import ValidationError
 
 from src.agent import GROQ_MODEL, Agent
+from src.sessions import Session, open_session
 
 
 def groq_agent() -> Agent:
@@ -41,7 +45,13 @@ def main(argv: list[str] | None = None) -> None:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--offline", action="store_true", help="Run local market-data queries with no API calls.")
     modes.add_argument("--groq", action="store_true", help="Use GroqCloud for natural-language routing.")
+    parser.add_argument("--analyst", help="Analyst profile. Defaults to your local login name.")
+    parser.add_argument("--session", default="main", help="Conversation to open or create. Defaults to main.")
     args = parser.parse_args(argv)
+    analyst = (getpass.getuser() if args.analyst is None else args.analyst).strip()
+    name = args.session.strip()
+    if not analyst or not name:
+        parser.error("Analyst and session names must contain at least one non-space character.")
     if args.groq:
         agent = groq_agent()
     else:
@@ -51,8 +61,25 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit("Check OPENAI_API_KEY to use the model, or run with --offline.") from None
     if args.offline:
         print("Offline mode. Try “where's Brent?”, “Brent vs WTI today?” or “what’s going on in gasoline?”")
-    print("Type /quit to exit")
+    try:
+        with open_session(analyst, name) as session:
+            run_session(agent, session)
+    except ValidationError:
+        raise SystemExit("The saved conversation has an unreadable format. Use another --session name to continue.") from None
+    except (OSError, sqlite3.Error) as exc:
+        raise SystemExit(f"Could not access local session storage. {exc}") from None
 
+
+def run_session(agent: Agent, session: Session) -> None:
+    context, reply = session.load()
+    agent.restore(context)
+    analyst, name = session.key
+    if reply is None:
+        print(f"New session {name!r} for {analyst!r}.")
+    else:
+        print(f"Resumed session {name!r} for {analyst!r}. Showing the last reply.")
+        print(reply)
+    print("Type /quit to exit")
     while True:
         try:
             msg = input("> ").strip()
@@ -62,7 +89,14 @@ def main(argv: list[str] | None = None) -> None:
             continue
         if msg == "/quit":
             break
-        print(agent.handle(msg))
+        answer = agent.handle(msg)
+        if session.save(agent.snapshot(), answer):
+            print(answer)
+        else:
+            context, reply = session.load()
+            agent.restore(context)
+            print("Another terminal updated this session. Review its last reply and re-enter your question.")
+            print(reply)
 
 
 if __name__ == "__main__":
