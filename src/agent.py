@@ -1,4 +1,4 @@
-"""Conversational price and spread lookups over the desk's market data tools."""
+"""Conversational market data lookups over the desk's internal tools."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from datetime import date, timedelta
 from openai import APIError, OpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
-from src import market_tools
-from src.settlement_queries import DATE_FIELDS, PRODUCT_FIELDS, SETTLEMENT_TOOLS, parse_shorthand
+from src import history, market_tools
+from src.settlement_queries import HISTORY_TOOLS, PRODUCT_FIELDS, SETTLEMENT_TOOLS, parse_shorthand, time_fields
 
 
 GROQ_MODEL = "openai/gpt-oss-20b"
@@ -35,6 +35,8 @@ class Agent:
         self.last_product: str | None = None
         self.last_benchmark: str | None = None
         self.last_date: str | None = None
+        self.last_tool: str | None = None
+        self.last_window: tuple[str, str] | None = None
         self._pending_choice: PendingProductChoice | None = None
         self.model_calls = 0
         self.input_tokens = 0
@@ -51,22 +53,26 @@ class Agent:
             if len(matches) == 1:
                 return self._lookup(pending.tool, {**pending.arguments, pending.field: matches[0]})
 
-        previous_tool = "get_spread" if self.last_benchmark else "get_price"
+        previous_tool = self.last_tool or "get_price"
         lookup = parse_shorthand(message, previous_tool, self.coverage["last_date"])
         if lookup:
             name, arguments = lookup
             if self.client is None:
                 return self._lookup(name, arguments)
-            if name == "get_spread":
-                # Preserve the user's exact market names in desk shorthand.
+            if name == "get_spread" or name in HISTORY_TOOLS:
+                # Desk shorthand stays local when its product references match the catalogue.
                 legs = [value for field, value in arguments.items() if field in PRODUCT_FIELDS[name]]
                 if all(self._matching_products(leg) for leg in legs):
                     return self._lookup(name, arguments)
         if self.client is None:
-            return "Try “where's Brent?”, “Brent vs WTI today?”, or “and a week ago?” after a lookup."
+            return "Try “where's Brent?”, “Brent vs WTI today?”, or “is naphtha up or down this week?”"
 
+        monday, latest = history.week_to_date(self.coverage["last_date"])
         prompt = (
             "Use get_price for an individual settlement and get_spread for comparisons, diffs or premiums. "
+            "Use get_price_move for the direction, size or percentage change of one market over a period. "
+            f"For 'this week' use start_date={monday} and end_date={latest}. "
+            "For 'since' a month use its first calendar day. Omit history dates to reuse the last range. "
             "Extract the user's words for each market in the order mentioned. The tool resolves their "
             "meaning. Never choose a contract or region for the user. For 'jet diff to gasoil', "
             "pass product_a='jet' and product_b='gasoil'. "
@@ -75,7 +81,7 @@ class Agent:
             "Use on_date for explicit dates even outside coverage. Today is the last date of coverage. "
             "A new lookup without a date uses the latest settlement. Do not call a tool for unsupported requests. "
             f"Coverage: {self.coverage['first_date']} to {self.coverage['last_date']}. "
-            f"Last successful lookup: {previous_tool if self.last_date else 'none'}. "
+            f"Last successful lookup: {self.last_tool or 'none'}. Last historical range: {self.last_window}. "
             f"Primary product: {self.last_product}. Benchmark: {self.last_benchmark}. Settlement date: {self.last_date}."
         )
         messages: list[ChatCompletionMessageParam] = [{"role": "system", "content": prompt}]
@@ -109,7 +115,7 @@ class Agent:
             or calls[0].type != "function"
             or calls[0].function.name not in PRODUCT_FIELDS
         ):
-            return "I can look up a settlement or compare two markets. Which products and date would you like?"
+            return "I can look up a settlement, compare markets or measure a move. Which markets and dates would you like?"
         try:
             arguments = json.loads(calls[0].function.arguments)
         except json.JSONDecodeError:
@@ -152,35 +158,44 @@ class Agent:
         raise ValueError("Which product did you mean? Please use a catalogue name or code.")
 
     def _lookup(self, name: str, arguments: dict) -> str:
-        allowed = PRODUCT_FIELDS[name].keys() | DATE_FIELDS.keys()
+        allowed = PRODUCT_FIELDS[name].keys() | time_fields(name).keys()
         if not isinstance(arguments, dict) or arguments.keys() - allowed:
             return "I couldn't read the lookup. Please rephrase the product and date."
 
         self._pending_choice = None
         benchmark = None
+        window = None
         try:
-            on_date = self._settlement_date(arguments.get("on_date"), arguments.get("days_ago"))
-            if name == "get_spread":
-                primary = self._select_product(name, arguments, "product_a")
-                reuse_primary = arguments.get("product_a") is None
-                # A replacement benchmark such as "Singapore" should match the
-                # previous benchmark's market, or the primary market after a quote.
-                peer = self.last_benchmark if reuse_primary and self.last_benchmark else primary
-                benchmark = self._select_product(name, arguments, "product_b", comparable_to=peer)
-                if on_date is None and (reuse_primary or arguments.get("product_b") is None):
-                    on_date = self.last_date
-                result = market_tools.get_spread(primary, benchmark, on_date)
-                answer = self._format_spread(result)
-            else:
+            if name in HISTORY_TOOLS:
+                anchor = self.last_date if arguments.get("product_code") is None else None
+                window = history.history_window(arguments, self.coverage["last_date"], anchor, self.last_window)
                 primary = self._select_product(name, arguments, "product_code")
-                result = market_tools.get_price(primary, on_date)
-                product = self.products[primary]["name"]
-                answer = f"{product} settled at {result['price']:.2f} {result['unit']} on {result['date']}."
+                answer, resolved_date = history.price_move(self.products[primary], window)
+            else:
+                on_date = self._settlement_date(arguments.get("on_date"), arguments.get("days_ago"))
+                if name == "get_spread":
+                    primary = self._select_product(name, arguments, "product_a")
+                    reuse_primary = arguments.get("product_a") is None
+                    # Match a replacement benchmark to the previous benchmark's market.
+                    peer = self.last_benchmark if reuse_primary and self.last_benchmark else primary
+                    benchmark = self._select_product(name, arguments, "product_b", comparable_to=peer)
+                    if on_date is None and (reuse_primary or arguments.get("product_b") is None):
+                        on_date = self.last_date
+                    result = market_tools.get_spread(primary, benchmark, on_date)
+                    answer = self._format_spread(result)
+                else:
+                    primary = self._select_product(name, arguments, "product_code")
+                    result = market_tools.get_price(primary, on_date)
+                    product = self.products[primary]["name"]
+                    answer = f"{product} settled at {result['price']:.2f} {result['unit']} on {result['date']}."
+                resolved_date = result["date"]
         except ValueError as exc:
             return str(exc)
         self.last_product = primary
         self.last_benchmark = benchmark
-        self.last_date = result["date"]
+        self.last_date = resolved_date
+        self.last_tool = name
+        self.last_window = window
         return answer
 
     def _format_spread(self, result: dict) -> str:

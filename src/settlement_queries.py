@@ -1,12 +1,17 @@
 """Settlement tool definitions and the shorthand accepted by the CLI."""
 
 import re
+from calendar import month_abbr, month_name
+from datetime import date, timedelta
 
 from openai.types.chat import ChatCompletionToolParam
+
+from src.history import week_to_date
 
 
 PRODUCT_FIELDS = {
     "get_price": {"product_code": "The user's words for the market. Omit to reuse the last primary product."},
+    "get_price_move": {"product_code": "The market whose settlements should be compared over time."},
     "get_spread": {
         "product_a": "The user's words for the first market. Omit for 'that' or to repeat the first leg.",
         "product_b": "The user's words for the benchmark. Omit to repeat the previous benchmark.",
@@ -16,6 +21,16 @@ DATE_FIELDS = {
     "on_date": {"type": "string", "description": "An absolute date in YYYY-MM-DD format."},
     "days_ago": {"type": "integer", "minimum": 0, "description": "Calendar days before the reference settlement."},
 }
+HISTORY_TOOLS = {"get_price_move"}
+RANGE_FIELDS = {
+    "start_date": {"type": "string", "description": "Inclusive first date in YYYY-MM-DD format."},
+    "end_date": {"type": "string", "description": "Inclusive last date. A start date alone means through latest."},
+    "days_ago": {"type": "integer", "minimum": 0, "description": "Shift both ends of the preceding window back by this many days."},
+}
+
+
+def time_fields(name: str) -> dict:
+    return RANGE_FIELDS if name in HISTORY_TOOLS else DATE_FIELDS
 
 
 def _settlement_tool(name: str, description: str) -> ChatCompletionToolParam:
@@ -30,7 +45,7 @@ def _settlement_tool(name: str, description: str) -> ChatCompletionToolParam:
             "description": description,
             "parameters": {
                 "type": "object",
-                "properties": {**products, **DATE_FIELDS},
+                "properties": {**products, **time_fields(name)},
                 "additionalProperties": False,
             },
         },
@@ -40,13 +55,48 @@ def _settlement_tool(name: str, description: str) -> ChatCompletionToolParam:
 SETTLEMENT_TOOLS = [
     _settlement_tool("get_price", "Look up a single product's settlement in its native unit."),
     _settlement_tool("get_spread", "Return product A minus product B after converting both settlements to USD/bbl."),
+    _settlement_tool("get_price_move", "Calculate direction, native-unit change and percentage change over a date range."),
 ]
+
+
+def _split_history_period(text: str, latest: str) -> tuple[str, dict]:
+    if text.endswith(" this week"):
+        start, end = week_to_date(latest)
+        return text.removesuffix(" this week"), {"start_date": start, "end_date": end}
+    if text.endswith(" last week"):
+        monday = date.fromisoformat(week_to_date(latest)[0])
+        return text.removesuffix(" last week"), {
+            "start_date": (monday - timedelta(days=7)).isoformat(),
+            "end_date": (monday - timedelta(days=3)).isoformat(),
+        }
+    dates = re.fullmatch(r"(.+) from (\d{4}-\d{2}-\d{2}) (?:to|through) (\d{4}-\d{2}-\d{2})", text)
+    if dates:
+        return dates[1], {"start_date": dates[2], "end_date": dates[3]}
+    query, separator, since = text.rpartition(" since ")
+    if separator:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", since):
+            return query, {"start_date": since}
+        end = date.fromisoformat(latest)
+        for month in range(1, 13):
+            if since in {month_name[month].casefold(), month_abbr[month].casefold()}:
+                year = end.year if month <= end.month else end.year - 1
+                return query, {"start_date": date(year, month, 1).isoformat()}
+    return text, {}
 
 
 def parse_shorthand(message: str, previous_tool: str, latest_date: str) -> tuple[str, dict] | None:
     text = " ".join(message.casefold().replace("’", "'").split()).rstrip("?.! ")
     if text in {"a week ago", "and a week ago"}:
         return previous_tool, {"days_ago": 7}
+
+    question, period = _split_history_period(text, latest_date)
+    move = re.fullmatch(r"(?:is )?(.+?) up or down", question)
+    if not move:
+        move = re.fullmatch(r"(?:how has|how's|how did) (.+?) (?:move|moved)", question)
+    if move:
+        if move[1] not in {"it", "that"}:
+            period["product_code"] = move[1]
+        return "get_price_move", period
 
     arguments: dict[str, str | int] = {}
     dated = re.search(r" on (\d{4}-\d{2}-\d{2})$", text)

@@ -141,7 +141,7 @@ def test_model_routes_a_mixed_unit_spread_and_repeats_both_legs():
     assert agent.handle("What was the gap seven days before that settlement?") == (
         "RBOB Front Month settled 13.10 USD/bbl below Eurobob Oxy Barges on 2026-10-09."
     )
-    assert {t["function"]["name"] for t in create.call_args.kwargs["tools"]} == {"get_price", "get_spread"}
+    assert {"get_price", "get_spread"} <= {t["function"]["name"] for t in create.call_args.kwargs["tools"]}
     context = create.call_args.kwargs["messages"][0]["content"]
     assert all(value in context for value in ["get_spread", "RBOB_FM", "EBOB_BARGES", "2026-10-16"])
 

@@ -29,6 +29,13 @@ the Singapore gasoline benchmark. If you ask `jet diff to gasoil`, it offers
 both gasoil contracts. Reply `ICE` or `Singapore` to complete the comparison.
 Type `/quit` to exit.
 
+Ask `is naphtha up or down this week?` for the absolute and percentage move
+from the first to the last settlement in the dataset's latest calendar week
+(Monday through the latest available date). You can also ask
+`how's ICE gasoil moved since September?` or specify `from YYYY-MM-DD to YYYY-MM-DD`.
+Only settlements inside the requested range count. After a historical lookup,
+`and a week ago?` shifts both ends of the range back seven calendar days.
+
 For model-backed natural language, set `OPENAI_API_KEY` in your environment
 and run `python -m src.cli`. The model defaults to `gpt-6-luna` and can be
 selected with `OPENAI_MODEL`. Offline mode makes zero API calls, even if a
