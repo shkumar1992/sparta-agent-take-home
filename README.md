@@ -23,6 +23,10 @@ USD/bbl. The market API converts both legs before calculating the spread.
 In either case, `and a week ago?` repeats the last lookup seven calendar days
 before the reported settlement date.
 
+After `Brent vs WTI on 2026-10-15`, ask `what was the outright price of the
+first leg in that comparison?` to get Brent's October 15 settlement. You can
+also ask for the second leg or specify a different date.
+
 For a dated comparison, try `price of Eurobob on 2026-10-15`, then
 `compare that with Singapore`. The agent keeps the settlement date and uses
 the Singapore gasoline benchmark. If you ask `jet diff to gasoil`, it offers
@@ -57,6 +61,10 @@ that same full note locally, even when inventories were left out of the overview
 All three prompts together use one desk-note fetch and zero model calls. For a
 historical note, add `on 2026-10-15` to the opening question. Switching markets
 or dates changes the active note. A successful settlement lookup clears it.
+Try `anything about inventories in crude on 2026-10-15?` to search another
+dated note. Changing only the market in a topic follow-up keeps the note date.
+If you ask about inventories before selecting a market, reply
+`Gasoline` to complete the request, even after reopening the session.
 
 For model-backed natural language, set `OPENAI_API_KEY` in your environment
 and run `python -m src.cli`. The model defaults to `gpt-6-luna` and can be

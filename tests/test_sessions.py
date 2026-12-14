@@ -69,6 +69,23 @@ def test_desk_note_survives_provider_change_without_refetch(monkeypatch, capsys)
     assert agent.model_calls == 0
 
 
+def test_market_clarification_restores_original_note_topic_and_date(monkeypatch, capsys):
+    fetch = Mock(return_value={
+        "vertical": "Gasoline", "date": "2026-10-15",
+        "commentary": "Freight eased. Demand rose. Cargoes traded. Stocks fell by 4%.",
+    })
+    monkeypatch.setattr(market_tools, "get_market_commentary", fetch)
+    monkeypatch.setattr("builtins.input", Mock(side_effect=["anything about inventories on 2026-10-15?", "/quit"]))
+    cli.main(["--offline"])
+    assert "Which market" in capsys.readouterr().out
+    fetch.assert_not_called()
+
+    monkeypatch.setattr("builtins.input", Mock(side_effect=["Gasoline", "/quit"]))
+    cli.main(["--offline"])
+    assert "Gasoline desk note, 2026-10-15.\nStocks fell by 4%." in capsys.readouterr().out
+    fetch.assert_called_once_with("Gasoline", "2026-10-15")
+
+
 def test_stale_terminals_reload_without_overwriting_the_newer_turn(monkeypatch, capsys):
     with open_session("maya", "main") as other:
         other.load()

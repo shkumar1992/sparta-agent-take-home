@@ -5,8 +5,8 @@
 At startup, the agent loads the catalogue and data coverage. Each turn through `Agent.handle` follows this order.
 
 1. **Resolve an outstanding choice.** “Jet diff to gasoil” matches two gasoil contracts. The agent asks which one, then applies “Singapore” to the original comparison.
-2. **Try desk shorthand.** Recognized spreads, moves, volatility questions and desk-note requests run locally. “And a week ago?” reuses the last successful lookup. It shifts a settlement date or both ends of a historical window by seven calendar days.
-3. **Use the model for other wording and single-price lookups.** The official OpenAI SDK sends the question, five tool definitions, market and date references, and any pending clarification. The agent accepts one supported tool call, checks its arguments and resolves product names against the catalogue. Offline mode handles recognized price shorthand locally and offers a usage hint for unsupported wording.
+2. **Try desk shorthand.** Recognized spreads, moves, volatility questions and desk-note requests run locally. An outright price for the first or second leg uses the comparison date unless the analyst gives another date. “And a week ago?” shifts a settlement date or both ends of a historical window by seven calendar days.
+3. **Use the model for other wording and standalone price lookups.** The official OpenAI SDK sends the question, five tool definitions, market and date references, and any pending clarification. The agent accepts one supported tool call, checks its arguments and resolves product names against the catalogue. Offline mode handles recognized price shorthand locally and offers a usage hint for unsupported wording.
 
 Python formats every answer. Prices retain their native units. Spreads use USD/bbl. Volatility is the sample standard deviation of daily percentage returns over matched intervals. The commentary renderer counts recurring drivers and searches the full note for topic follow-ups. Price rows and note bodies stay out of the model prompt.
 
@@ -17,7 +17,7 @@ After each turn, the CLI saves the latest reply and context in SQLite under `(--
 | Saved context | What it lets the analyst do |
 | --- | --- |
 | Last successful tool, product, benchmark, resolved date and historical window | Repeat a dated lookup, even after a later lookup fails. |
-| Pending tool arguments, unresolved field and candidate contracts | Answer the gasoil clarification after restarting. |
+| Pending tool arguments, unresolved field and catalogue candidates | Choose a gasoil contract or supply the missing market for an inventory question after restarting. |
 | Active desk note with market, date and full text | Find inventory details omitted from the summary. A successful settlement lookup clears the note. |
 
 The checkpoint omits earlier turns, price histories and credentials. Usage counters reset on restart. If two terminals save against the same revision, the first write wins and the other terminal shows the newer reply. Analysts sharing an OS login can open each other's profiles.

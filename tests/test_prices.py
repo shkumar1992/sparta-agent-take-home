@@ -178,6 +178,43 @@ def test_reversing_a_pair_changes_direction_and_zero_is_level():
     assert "settled level on 2026-10-30 (0.00 USD/bbl spread)" in agent.handle("Brent vs Brent")
 
 
+@pytest.mark.parametrize(("leg", "product", "price"), [
+    ("first", "Brent", "79.26"), ("second", "WTI", "83.92"),
+])
+def test_outright_price_uses_the_requested_comparison_leg_and_date(leg, product, price):
+    agent = Agent(offline=True)
+    agent.handle("Brent vs WTI on 2026-10-15")
+    assert agent.handle(f"What was the outright price of the {leg} leg in that comparison?") == (
+        f"{product} Front Month settled at {price} USD/bbl on 2026-10-15."
+    )
+    assert agent.handle(f"where's {product}?").endswith("on 2026-10-30.")
+
+
+def test_model_price_followup_inherits_resolved_date_and_respects_date_override():
+    client = Mock()
+    create = client.chat.completions.create
+    create.side_effect = [tool_call(), tool_call(product_code="second leg", on_date="2026-10-30")]
+    agent = Agent(client)
+    agent.handle("Brent vs WTI on 2026-10-17")
+    assert agent.handle("How much was the primary outright?").endswith("on 2026-10-16.")
+    agent.handle("Brent vs WTI on 2026-10-15")
+    assert agent.handle("Give me today's outright for the benchmark.") == (
+        "WTI Front Month settled at 88.20 USD/bbl on 2026-10-30."
+    )
+
+
+def test_model_expanding_benchmark_to_a_code_preserves_only_contextual_dates():
+    client = Mock()
+    client.chat.completions.create.return_value = tool_call(product_code="WTI_FM")
+    agent = Agent(client)
+    agent.handle("Brent vs WTI on 2026-10-15")
+    assert agent.handle("How much did the benchmark itself settle at in that spread?") == (
+        "WTI Front Month settled at 83.92 USD/bbl on 2026-10-15."
+    )
+    agent.handle("Brent vs WTI on 2026-10-15")
+    assert agent.handle("where's WTI?").endswith("on 2026-10-30.")
+
+
 def test_model_routes_historical_questions_without_receiving_price_rows():
     client = Mock()
     create = client.chat.completions.create

@@ -5,7 +5,7 @@ from collections import Counter
 
 from openai.types.chat import ChatCompletionToolParam
 
-from src.settlement_queries import DATE_FIELDS
+from src.settlement_queries import DATE_FIELDS, split_settlement_date
 
 
 TOOL_NAME = "get_market_commentary"
@@ -28,19 +28,24 @@ TOOL: ChatCompletionToolParam = {
 }
 
 
-def parse_request(message: str) -> dict | None:
+def parse_request(message: str, latest_date: str) -> dict | None:
     text = " ".join(message.casefold().replace("’", "'").split()).strip(" .?!")
-    market = re.fullmatch(r"(?:what'?s|what is) going on in (.+?)(?: on (\d{4}-\d{2}-\d{2}))?", text)
+    text, dates = split_settlement_date(text, latest_date)
+    market = re.fullmatch(r"(?:what'?s|what is) going on in (.+)", text)
     if market:
-        arguments = {"vertical": market[1]}
-        if market[2]:
-            arguments["on_date"] = market[2]
-        return arguments
+        return {"vertical": market[1], **dates}
     if re.fullmatch(r"summari[sz]e (?:it|that|the (?:desk )?note) in (?:two|2) lines", text):
-        return {"two_lines": True}
-    topic = re.fullmatch(r"(?:anything (?:about|on)|does (?:it|the note) mention) (.+)", text)
+        return {"two_lines": True, **dates}
+    topic = re.fullmatch(r"(?:anything (?:about|on)|does (?:it|the note) mention) (.+?)(?: (?:in|for) (.+))?", text)
     if topic:
-        return {"topic": topic[1]}
+        subject, preceding_date = split_settlement_date(topic[1], latest_date)
+        # Leave other date expressions to natural-language routing.
+        if " on " in subject or (preceding_date and dates):
+            return None
+        arguments = {"topic": subject, **preceding_date, **dates}
+        if topic[2]:
+            arguments["vertical"] = topic[2]
+        return arguments
     return None
 
 
@@ -78,7 +83,7 @@ def _overview(body: str, sentences: list[str]) -> list[str]:
 
 def _topic_excerpts(topic: str, sentences: list[str]) -> list[str]:
     inventory_terms = r"inventor(?:y|ies)|stocks?|stockpiles?"
-    inventories = re.fullmatch(inventory_terms, topic, re.I)
+    inventories = re.fullmatch(rf"(?:{inventory_terms})(?: levels?)?", topic, re.I)
     pattern = re.compile(rf"\b(?:{inventory_terms if inventories else re.escape(topic)})\b", re.I)
     matches = [sentence for sentence in sentences if pattern.search(sentence)]
     if inventories and matches:

@@ -45,3 +45,22 @@ def test_dated_note_switches_and_is_scoped_to_conversation(monkeypatch):
     assert "settled" in agent.handle("where's Brent?")
     assert "Which market" in agent.handle("anything about inventories?")
     assert fetch.call_count == 4
+
+
+def test_topic_qualifiers_select_the_market_and_date_before_searching(monkeypatch):
+    def note(vertical, on_date):
+        return {"vertical": vertical, "date": on_date, "commentary": f"{vertical} stocks fell on {on_date}."}
+
+    fetch = Mock(side_effect=note)
+    monkeypatch.setattr(market_tools, "get_market_commentary", fetch)
+    agent = Agent(Mock())
+    agent.handle("what's going on in gasoline?")
+    for question, market, date in [
+        ("anything about inventories in crude?", "Crude", "2026-10-30"),
+        ("anything about inventories on 2026-10-15?", "Crude", "2026-10-15"),
+        ("anything about inventories in gasoline on 2026-10-14?", "Gasoline", "2026-10-14"),
+        ("anything about inventory levels in crude?", "Crude", "2026-10-14"),
+    ]:
+        assert agent.handle(question) == f"{market} desk note, {date}.\n{market} stocks fell on {date}."
+        fetch.assert_called_with(market, date)
+    assert agent.model_calls == 0

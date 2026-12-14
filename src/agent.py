@@ -11,11 +11,14 @@ from openai.types.chat import ChatCompletionMessageParam
 
 from src import commentary, history, market_tools
 from src.sessions import Conversation, PendingProductChoice
-from src.settlement_queries import HISTORY_TOOLS, PRODUCT_FIELDS, SETTLEMENT_TOOLS, parse_shorthand, time_fields
+from src.settlement_queries import (
+    HISTORY_TOOLS, PRODUCT_FIELDS, SETTLEMENT_TOOLS, parse_shorthand, refers_to_comparison, time_fields,
+)
 
 
 GROQ_MODEL = "openai/gpt-oss-20b"
 PRODUCT_ALIASES = {"west texas intermediate": "wti", "jet fuel": "jet"}
+COMPARISON_LEGS = ("first leg", "second leg")
 
 
 class Agent:
@@ -53,10 +56,12 @@ class Agent:
             matches = self._matching_products(message.strip().rstrip(".?!"))
             if pending.candidates:
                 matches = [code for code in matches if code in pending.candidates]
+            if pending.tool == commentary.TOOL_NAME:
+                matches = sorted({self.products[code]["vertical"] for code in matches})
             if len(matches) == 1:
                 return self._lookup(pending.tool, {**pending.arguments, pending.field: matches[0]})
 
-        note_request = commentary.parse_request(message)
+        note_request = commentary.parse_request(message, self.coverage["last_date"])
         if note_request is not None:
             reference = note_request.get("vertical")
             if self.client is None or reference is None or self._matching_products(reference):
@@ -67,6 +72,8 @@ class Agent:
         if lookup:
             name, arguments = lookup
             if self.client is None or name == commentary.TOOL_NAME:
+                return self._lookup(name, arguments)
+            if name == "get_price" and arguments.get("product_code") in COMPARISON_LEGS:
                 return self._lookup(name, arguments)
             if name == "get_spread" or name in HISTORY_TOOLS:
                 # Desk shorthand stays local when its product references match the catalogue.
@@ -85,9 +92,12 @@ class Agent:
             "Use get_price_move for the direction, size or percentage change of one market over a period. "
             "Use compare_volatility for which of two markets was more volatile or choppier. "
             "Use get_market_commentary for market colour, desk-note summaries and topic questions. "
-            "For note follow-ups omit the market and date. Pass two_lines=true for a two-line summary "
+            "For note follow-ups omit the market and date unless the user supplies them. "
+            "Pass two_lines=true for a two-line summary "
             "or topic for the subject to look up in the note. "
             "For 'which one' after a spread, omit both products to reuse that pair. "
+            "For the outright price of a comparison leg pass product_code='first leg' or 'second leg'. "
+            "This reuses the comparison date unless the user specifies another date. "
             f"For 'this week' use start_date={monday} and end_date={latest}. "
             "For 'since' a month use its first calendar day. Omit history dates to reuse the last range. "
             "Extract the user's words for each market in the order mentioned. The tool resolves their "
@@ -138,7 +148,15 @@ class Agent:
             arguments = json.loads(calls[0].function.arguments)
         except json.JSONDecodeError:
             return "I couldn't read the lookup. Please rephrase the product and date."
-        return self._lookup(calls[0].function.name, arguments)
+        name = calls[0].function.name
+        # The router may expand “the benchmark” to its code and omit the comparison date.
+        if (
+            name == "get_price" and self.last_benchmark and isinstance(arguments, dict)
+            and arguments.get("on_date") is None and arguments.get("days_ago") is None
+            and refers_to_comparison(message)
+        ):
+            arguments["on_date"] = self.last_date
+        return self._lookup(name, arguments)
 
     def _matching_products(self, reference: str | None, comparable_to: str | None = None) -> list[str]:
         if not isinstance(reference, str) or not reference.strip():
@@ -187,12 +205,21 @@ class Agent:
         window = None
         on_date = None
         reuse_product = any(arguments.get(field) is None for field in PRODUCT_FIELDS[name])
+        leg = arguments.get("product_code")
+        if name == "get_price" and leg in COMPARISON_LEGS:
+            if not self.last_benchmark:
+                return "Which comparison do you mean? Give me the pair or name the product."
+            product_code = self.last_product if leg == "first leg" else self.last_benchmark
+            arguments = {**arguments, "product_code": product_code}
+            reuse_product = True
         try:
             if name in HISTORY_TOOLS:
                 anchor = self.last_date if reuse_product else None
                 window = history.history_window(arguments, self.coverage["last_date"], anchor, self.last_window)
             else:
                 on_date = self._settlement_date(arguments.get("on_date"), arguments.get("days_ago"))
+                if on_date is None and reuse_product:
+                    on_date = self.last_date
 
             if "product_b" in PRODUCT_FIELDS[name]:
                 primary = self._select_product(name, arguments, "product_a")
@@ -204,8 +231,6 @@ class Agent:
                         self.products[primary], self.products[benchmark], window
                     )
                 else:
-                    if on_date is None and reuse_product:
-                        on_date = self.last_date
                     result = market_tools.get_spread(primary, benchmark, on_date)
                     answer = self._format_spread(result)
                     resolved_date = result["date"]
@@ -243,17 +268,19 @@ class Agent:
         else:
             if isinstance(reference, str):
                 reference = reference.casefold().strip().removeprefix("the ").removesuffix(" desk")
-            verticals = {self.products[code]["vertical"] for code in self._matching_products(reference)}
+            matches = self._matching_products(reference)
+            verticals = {self.products[code]["vertical"] for code in matches}
             if len(verticals) != 1:
+                self._pending_choice = PendingProductChoice(commentary.TOOL_NAME, arguments, "vertical", matches)
                 choices = ", ".join(sorted(verticals or {p["vertical"] for p in self.products.values()}))
-                return f"Which market's desk note would you like? Choose from {choices}, e.g. “what’s going on in gasoline?”"
+                return f"Which market's desk note would you like? Choose from {choices}."
             vertical = verticals.pop()
 
         try:
             on_date = self._settlement_date(arguments.get("on_date"), arguments.get("days_ago"))
             if on_date is None:
                 on_date = self.coverage["last_date"]
-                if note and note["vertical"] == vertical and (reference is None or topic or two_lines):
+                if note and (reference is None or topic or two_lines):
                     on_date = note["date"]
             if note is None or (vertical, on_date) != (note["vertical"], note["date"]):
                 note = market_tools.get_market_commentary(vertical, on_date)

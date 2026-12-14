@@ -14,7 +14,7 @@ PAIR_FIELDS = {
     "product_b": "The user's words for the benchmark. Omit to repeat the previous benchmark.",
 }
 PRODUCT_FIELDS = {
-    "get_price": {"product_code": "The user's words for the market. Omit to reuse the last primary product."},
+    "get_price": {"product_code": "Market name, or 'first leg' / 'second leg' for a previous comparison. Omit to reuse the last primary product and date."},
     "get_price_move": {"product_code": "The market whose settlements should be compared over time."},
     "get_spread": PAIR_FIELDS,
     "compare_volatility": PAIR_FIELDS,
@@ -86,6 +86,24 @@ def _split_history_period(text: str, latest: str) -> tuple[str, dict]:
     return text, {}
 
 
+def split_settlement_date(text: str, latest_date: str) -> tuple[str, dict]:
+    dated = re.search(r" on (\d{4}-\d{2}-\d{2})$", text)
+    if dated:
+        return text[:dated.start()], {"on_date": dated[1]}
+    if text.endswith(" today"):
+        return text.removesuffix(" today"), {"on_date": latest_date}
+    if text.endswith(" a week ago"):
+        return text.removesuffix(" a week ago"), {"days_ago": 7}
+    return text, {}
+
+
+def refers_to_comparison(message: str) -> bool:
+    return bool(re.search(
+        r"\b(?:(?:first|second|primary|benchmark) leg|(?:that|this|the|previous|same) (?:comparison|spread|pair|benchmark))\b",
+        message, re.I,
+    ))
+
+
 def parse_shorthand(message: str, previous_tool: str, latest_date: str) -> tuple[str, dict] | None:
     text = " ".join(message.casefold().replace("’", "'").split()).rstrip("?.! ")
     if text in {"a week ago", "and a week ago"}:
@@ -112,20 +130,14 @@ def parse_shorthand(message: str, previous_tool: str, latest_date: str) -> tuple
             period["product_code"] = move[1]
         return "get_price_move", period
 
-    arguments: dict[str, str | int] = {}
-    dated = re.search(r" on (\d{4}-\d{2}-\d{2})$", text)
-    if dated:
-        arguments["on_date"] = dated[1]
-        text = text[:dated.start()]
-    elif text.endswith(" today"):
-        arguments["on_date"] = latest_date
-        text = text.removesuffix(" today")
-    elif text.endswith(" a week ago"):
-        arguments["days_ago"] = 7
-        text = text.removesuffix(" a week ago")
-
-    price = re.fullmatch(r"(?:where's|where is|price of) (.+)", text)
+    text, arguments = split_settlement_date(text, latest_date)
+    price = re.fullmatch(r"(?:where's|where is|(?:(?:what was|what is|what's) the )?(?:outright )?price of) (.+)", text)
     if price:
+        leg = re.fullmatch(r"(?:the )?((?:first|second) leg)(?: (?:in|of|from) (?:that|the) (?:comparison|spread))?", price[1])
+        if leg:
+            return "get_price", {**arguments, "product_code": leg[1]}
+        if price[1] in {"it", "that"}:
+            return "get_price", arguments
         return "get_price", {**arguments, "product_code": price[1]}
 
     if text.startswith("compare "):
