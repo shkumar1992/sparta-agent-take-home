@@ -8,10 +8,15 @@ You'll build that agent in Python, directly on the official `openai` SDK. No age
 
 ## Run the market data CLI
 
-OpenAI is the default provider. Once the dependencies are installed, set
-`OPENAI_API_KEY` in your environment and run the following command.
+OpenAI is the default provider. After installing the dependencies, run these
+commands in Bash or Zsh. Paste your key at the hidden prompt and press Enter.
+The exported key is available to the CLI for this terminal session.
 
-```sh
+```bash
+printf 'OpenAI API key: '
+IFS= read -rs OPENAI_API_KEY
+printf '\n'
+export OPENAI_API_KEY
 python -m src.cli
 ```
 
@@ -79,8 +84,17 @@ an API key. Offline mode makes zero model calls. In model-backed modes,
 familiar shorthand such as `Brent vs WTI` also runs locally. Free-form
 comparisons use the model to extract the markets and date.
 
-**GroqCloud.** To use Groq as an optional provider, set `GROQ_API_KEY`
-and run `python -m src.cli --groq`.
+**GroqCloud.** To use Groq as an optional provider, set its key in Bash or Zsh
+and launch the CLI with `--groq`.
+
+```bash
+printf 'Groq API key: '
+IFS= read -rs GROQ_API_KEY
+printf '\n'
+export GROQ_API_KEY
+python -m src.cli --groq
+```
+
 This uses the same OpenAI SDK with Groq's endpoint and its `openai/gpt-oss-20b`
 model. You can also store the key in `~/.config/sparta-market-agent/groq-api-key`
 with read and write permissions only for your user (mode `600`). The environment
