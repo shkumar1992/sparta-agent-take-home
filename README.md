@@ -8,13 +8,20 @@ You'll build that agent in Python, directly on the official `openai` SDK. No age
 
 ## Run the market data CLI
 
-With Python 3.11+, run these commands to try the agent locally.
+OpenAI is the default provider. Once the dependencies are installed, set
+`OPENAI_API_KEY` in your environment and run the following command.
+
+```sh
+python -m src.cli
+```
+
+The default model is `gpt-6-luna`. Set `OPENAI_MODEL` to choose another model.
+For a fresh checkout, install the dependencies with Python 3.11+ first.
 
 ```sh
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python -m src.cli --offline
 ```
 
 Ask `where's brent?` for the latest synthetic settlement in its native unit.
@@ -47,8 +54,7 @@ Both markets use the same return intervals, with at least two matched returns.
 An omitted period reuses the last historical range. Otherwise it defaults to
 the latest data week, or the week through the quoted date for a follow-up.
 
-For desk commentary, try these turns in one CLI session, using either
-`--offline` or `--groq`.
+For desk commentary, try these turns in one CLI session.
 
 ```text
 what’s going on in gasoline?
@@ -66,14 +72,15 @@ dated note. Changing only the market in a topic follow-up keeps the note date.
 If you ask about inventories before selecting a market, reply
 `Gasoline` to complete the request, even after reopening the session.
 
-For model-backed natural language, set `OPENAI_API_KEY` in your environment
-and run `python -m src.cli`. The model defaults to `gpt-6-luna` and can be
-selected with `OPENAI_MODEL`. Offline mode makes zero API calls, even if a
-key is configured. In model-backed modes, familiar comparison shorthand such
-as `Brent vs WTI` also runs locally. Free-form comparisons use the model to
-extract the markets and date, then call the same local spread function.
+### Optional modes
 
-To use GroqCloud, set `GROQ_API_KEY` and run `python -m src.cli --groq`.
+**Offline.** Run `python -m src.cli --offline` to try desk shorthand without
+an API key. Offline mode makes zero model calls. In model-backed modes,
+familiar shorthand such as `Brent vs WTI` also runs locally. Free-form
+comparisons use the model to extract the markets and date.
+
+**GroqCloud.** To use Groq as an optional provider, set `GROQ_API_KEY`
+and run `python -m src.cli --groq`.
 This uses the same OpenAI SDK with Groq's endpoint and its `openai/gpt-oss-20b`
 model. You can also store the key in `~/.config/sparta-market-agent/groq-api-key`
 with read and write permissions only for your user (mode `600`). The environment
@@ -87,7 +94,7 @@ to resume the `main` session and see the last reply. On a shared login, give
 each analyst a profile. Add a session name to keep separate conversations.
 
 ```sh
-python -m src.cli --groq --analyst maya --session crude
+python -m src.cli --analyst maya --session crude
 ```
 
 Ask `Brent vs WTI today?`, type `/quit`, then run the same command and ask
